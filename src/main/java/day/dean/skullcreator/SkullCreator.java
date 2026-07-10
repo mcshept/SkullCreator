@@ -2,23 +2,27 @@ package day.dean.skullcreator;
 
 // Copyright (c) 2017 deanveloper (see LICENSE.md for more info)
 
+import com.google.common.collect.ArrayListMultimap;
+import com.google.common.collect.Multimap;
 import com.mojang.authlib.GameProfile;
 import com.mojang.authlib.properties.Property;
+import com.mojang.authlib.properties.PropertyMap;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
-import org.bukkit.SkullType;
 import org.bukkit.block.Block;
 import org.bukkit.block.Skull;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.SkullMeta;
+import org.bukkit.profile.PlayerProfile;
+import org.bukkit.profile.PlayerTextures;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.util.Base64;
-import java.util.UUID;
+import java.util.*;
 
 /**
  * A library for the Bukkit API to create player skulls
@@ -29,6 +33,8 @@ import java.util.UUID;
  * @author deanveloper on 12/28/2016.
  */
 public class SkullCreator {
+
+	private static final Logger log = LoggerFactory.getLogger(SkullCreator.class);
 
 	private SkullCreator() {}
 
@@ -107,7 +113,8 @@ public class SkullCreator {
 		notNull(name, "name");
 
 		SkullMeta meta = (SkullMeta) item.getItemMeta();
-		meta.setOwner(name);
+        assert meta != null;
+        meta.setOwningPlayer(Bukkit.getOfflinePlayer(name));
 		item.setItemMeta(meta);
 
 		return item;
@@ -125,7 +132,8 @@ public class SkullCreator {
 		notNull(id, "id");
 
 		SkullMeta meta = (SkullMeta) item.getItemMeta();
-		meta.setOwningPlayer(Bukkit.getOfflinePlayer(id));
+        assert meta != null;
+        meta.setOwningPlayer(Bukkit.getOfflinePlayer(id));
 		item.setItemMeta(meta);
 
 		return item;
@@ -236,7 +244,7 @@ public class SkullCreator {
 		} catch (IllegalArgumentException e) {
 			block.setType(Material.valueOf("SKULL"), false);
 			Skull state = (Skull) block.getState();
-			state.setSkullType(SkullType.PLAYER);
+			state.setType(Material.PLAYER_HEAD);
 			state.update(false, false);
 		}
 	}
@@ -255,21 +263,20 @@ public class SkullCreator {
 		} catch (URISyntaxException e) {
 			throw new RuntimeException(e);
 		}
-		String toEncode = "{\"textures\":{\"SKIN\":{\"url\":\"" + actualUrl.toString() + "\"}}}";
+		String toEncode = "{\"textures\":{\"SKIN\":{\"url\":\"" + actualUrl + "\"}}}";
 		return Base64.getEncoder().encodeToString(toEncode.getBytes());
 	}
 
 	private static GameProfile makeProfile(String b64) {
-		// random uuid based on the b64 string
-		UUID id = new UUID(
-				b64.substring(b64.length() - 20).hashCode(),
-				b64.substring(b64.length() - 10).hashCode()
-		);
-		GameProfile profile = new GameProfile(id, "Player");
-		profile.getProperties().put("textures", new Property("textures", b64));
-		return profile;
+		UUID id = UUID.randomUUID();
+
+		Multimap<String, Property> properties = ArrayListMultimap.create();
+		properties.put("textures", new Property("textures", b64));
+
+		return new GameProfile(id, "Player", new PropertyMap(properties));
 	}
 
+	//TODO: Upgrade to 1.21.11
 	private static void mutateBlockState(Skull block, String b64) {
 		try {
 			if (blockProfileField == null) {
@@ -278,36 +285,34 @@ public class SkullCreator {
 			}
 			blockProfileField.set(block, makeProfile(b64));
 		} catch (NoSuchFieldException | IllegalAccessException e) {
-			e.printStackTrace();
+			log.error("Failed to set skull profile for block. This is likely due to a change in the Bukkit API. Please report this issue.", e);
 		}
 	}
 
 	private static void mutateItemMeta(SkullMeta meta, String b64) {
-		try {
-			if (metaSetProfileMethod == null) {
-				metaSetProfileMethod = meta.getClass().getDeclaredMethod("setProfile", GameProfile.class);
-				metaSetProfileMethod.setAccessible(true);
-			}
-			metaSetProfileMethod.invoke(meta, makeProfile(b64));
-		} catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException ex) {
-			// if in an older API where there is no setProfile method,
-			// we set the profile field directly.
-			try {
-				if (metaProfileField == null) {
-					metaProfileField = meta.getClass().getDeclaredField("profile");
-					metaProfileField.setAccessible(true);
-				}
-				metaProfileField.set(meta, makeProfile(b64));
+		PlayerProfile profile = Bukkit.createPlayerProfile(UUID.randomUUID());
 
-			} catch (NoSuchFieldException | IllegalAccessException ex2) {
-				ex2.printStackTrace();
-			}
+		PlayerTextures textures = profile.getTextures();
+
+		try {
+			String json = new String(Base64.getDecoder().decode(b64));
+
+			String url = json
+					.replace("{\"textures\":{\"SKIN\":{\"url\":\"", "")
+					.replace("\"}}}", "");
+
+			textures.setSkin(new URI(url).toURL());
+
+		} catch (Exception e) {
+			throw new RuntimeException("Invalid skull texture", e);
 		}
+
+		profile.setTextures(textures);
+		meta.setOwnerProfile(profile);
 	}
 
 	// suppress warning since PLAYER_HEAD doesn't exist in 1.12.2,
 	// but we expect this and catch the error at runtime.
-	@SuppressWarnings("JavaReflectionMemberAccess")
 	private static void checkLegacy() {
 		try {
 			// if both of these succeed, then we are running
